@@ -1,0 +1,25 @@
+---
+# Adres repozytorium restic. Pusty = rola nic nie robi.
+backup_restic_repository: ""
+
+# Dodatkowe zmienne środowiskowe dla restic, np. dane dostępowe do S3/B2:
+#   backup_restic_env:
+#     AWS_ACCESS_KEY_ID: "{{ vault_backup_aws_key_id }}"
+#     AWS_SECRET_ACCESS_KEY: "{{ vault_backup_aws_secret }}"
+backup_restic_env: {}
+
+backup_paths:
+  - /srv/nas
+backup_excludes: []
+
+# Punkty montowania wymagane przez kopię (ścieżki źródłowe i np. dysk USB z repozytorium).
+backup_requires_mounts: "{{ backup_paths }}"
+
+# Przed restartem po aktualizacjach (04:00).
+backup_on_calendar: "*-*-* 01:30:00"
+backup_check_on_calendar: "Sun *-*-* 02:30:00"
+backup_check_read_data_subset: "5%"
+
+backup_keep_daily: 7
+backup_keep_weekly: 4
+backup_keep_monthly: 6

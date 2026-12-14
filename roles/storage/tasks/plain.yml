@@ -1,0 +1,43 @@
+---
+# Partycje bez szyfrowania (storage_luks_enabled: false)
+
+- name: Formatuj partycję NAS jako ext4
+  community.general.filesystem:
+    fstype: ext4
+    dev: /dev/sda1
+    force: false
+
+- name: Formatuj partycję Docker jako ext4
+  community.general.filesystem:
+    fstype: ext4
+    dev: /dev/sda2
+    force: false
+
+- name: Odczytaj UUID partycji
+  ansible.builtin.command:
+    cmd: "blkid -s UUID -o value {{ item.device }}"
+  loop:
+    - { device: /dev/sda1, path: /srv/nas }
+    - { device: /dev/sda2, path: /srv/docker }
+  register: storage_partition_uuids
+  changed_when: false
+  check_mode: false
+
+# Bez mode: po zamontowaniu uprawnienia ustala główny katalog systemu plików
+# (np. 2770 z roli samba), a tryb tutaj powodowałby zmianę przy każdym uruchomieniu.
+- name: Utwórz katalogi montowania  # noqa: risky-file-permissions
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - /srv/nas
+    - /srv/docker
+
+- name: Zamontuj partycje po UUID
+  ansible.posix.mount:
+    path: "{{ item.item.path }}"
+    src: "UUID={{ item.stdout }}"
+    fstype: ext4
+    opts: defaults,nofail
+    state: mounted
+  loop: "{{ storage_partition_uuids.results }}"

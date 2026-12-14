@@ -1,0 +1,47 @@
+---
+
+- name: Zainstaluj bibliotekę Python Docker
+  ansible.builtin.apt:
+    name: python3-docker
+    state: present
+    update_cache: true
+- name: Utwórz katalog aplikacji HTTP
+  ansible.builtin.file:
+    path: /srv/docker/apps/hello
+    state: directory
+    mode: "0755"
+
+- name: Utwórz stronę HTML
+  ansible.builtin.copy:
+    dest: /srv/docker/apps/hello/index.html
+    content: |
+      <h1>Raspberry Pi Server</h1>
+      <p>Docker uruchomiony przez Ansible!</p>
+    mode: "0644"
+
+- name: Uruchom kontener HTTP
+  community.docker.docker_container:
+    name: hello-web
+    image: "nginx@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb"
+    state: started
+    restart_policy: unless-stopped
+    log_driver: local
+    log_options:
+      max-size: "10m"
+      max-file: "3"
+    cap_drop:
+      - ALL
+    capabilities:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - NET_BIND_SERVICE
+    read_only: true
+    tmpfs:
+      - /run:rw,nosuid,nodev,size=16m
+      - /var/cache/nginx:rw,nosuid,nodev,size=64m
+      - /tmp:rw,nosuid,nodev,size=32m
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - /srv/docker/apps/hello/index.html:/usr/share/nginx/html/index.html:ro

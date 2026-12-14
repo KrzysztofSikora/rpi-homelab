@@ -1,0 +1,3 @@
+---
+# Podsieć LAN, z której dozwolony jest dostęp do Samby (445/tcp).
+samba_lan_subnet: "{{ lan_subnet }}"

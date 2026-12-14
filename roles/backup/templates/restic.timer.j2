@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description={{ item.description }}
+
+[Timer]
+OnCalendar={{ item.on_calendar }}
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

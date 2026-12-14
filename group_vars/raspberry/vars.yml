@@ -1,0 +1,35 @@
+---
+# Zmienne jawne dla grupy raspberry. Sekrety są w vault.yml (zmienne vault_*).
+
+# Hasło sudo użytkownika pi z vaulta. Bez vault_pi_sudo_password zostaje
+# sudo bez hasła i Ansible działa jak dotąd.
+# Sieć lokalna: SSH i Samba są dostępne tylko z tej podsieci.
+lan_subnet: 192.168.1.0/24
+
+# Dodatkowe adresy, których fail2ban nigdy nie blokuje (np. własny adres Tailscale).
+security_fail2ban_ignoreip_extra: []
+
+# Model i pojemność SSD, sprawdzane przed partycjonowaniem (rola storage).
+storage_disk: /dev/sda
+storage_disk_model_pattern: "-C31"
+storage_disk_min_bytes: 500000000000
+storage_disk_max_bytes: 520000000000
+
+ansible_become_password: "{{ vault_pi_sudo_password | default('') }}"
+
+# Kopia zapasowa (rola backup). Pusty adres repozytorium wyłącza kopię.
+# Przykłady:
+#   sftp:backup@192.168.1.10:/srv/restic/rpi4-1
+#   rest:https://backup.example.lan:8000/rpi4-1
+#   /mnt/backup/restic          (dysk USB; dodaj go do backup_requires_mounts)
+backup_restic_repository: ""
+
+# Szyfrowanie SSD (rola storage, zob. docs/LUKS.md). Włączaj dopiero zgodnie
+# z procedurą migracji z docs/LUKS.md.
+storage_luks_enabled: true
+
+# Pi 4 nie ma sprzętowego AES. cryptsetup benchmark na rpi4-1 (2026-12-14):
+#   aes-xts 512b:             77 / 84 MiB/s (szyfrowanie / deszyfrowanie)
+#   xchacha12,aes-adiantum:  245 / 259 MiB/s
+storage_luks_cipher: xchacha12,aes-adiantum-plain64
+storage_luks_key_size: 256

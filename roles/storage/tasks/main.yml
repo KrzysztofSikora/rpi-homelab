@@ -1,0 +1,50 @@
+---
+- name: Sprawdź model i pojemność SSD
+  ansible.builtin.command:
+    argv: [lsblk, -dn, -b, -o, "SIZE,MODEL", "{{ storage_disk }}"]
+  register: storage_disk_info
+  changed_when: false
+  check_mode: false
+
+- name: Potwierdź właściwy dysk
+  ansible.builtin.assert:
+    that:
+      - storage_disk_model_pattern in storage_disk_info.stdout
+      - (storage_disk_info.stdout.split()[0] | int) > storage_disk_min_bytes
+      - (storage_disk_info.stdout.split()[0] | int) < storage_disk_max_bytes
+    fail_msg: "Dysk nie pasuje do oczekiwanego SSD. Przerywam."
+
+- name: Zainstaluj narzędzia dyskowe
+  ansible.builtin.apt:
+    name:
+      - parted
+      - e2fsprogs
+    state: present
+
+- name: Utwórz partycję Samba 100 GB
+  community.general.parted:
+    device: "{{ storage_disk }}"
+    number: 1
+    label: gpt
+    state: present
+    part_start: 1MiB
+    part_end: 100GB
+    name: samba
+
+- name: Utwórz partycję usług 150 GB
+  community.general.parted:
+    device: "{{ storage_disk }}"
+    number: 2
+    label: gpt
+    state: present
+    part_start: 100GB
+    part_end: 250GB
+    name: services
+
+- name: Partycje bez szyfrowania
+  ansible.builtin.include_tasks: plain.yml
+  when: not storage_luks_enabled
+
+- name: Partycje zaszyfrowane LUKS2
+  ansible.builtin.include_tasks: luks.yml
+  when: storage_luks_enabled

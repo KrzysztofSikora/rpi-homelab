@@ -1,0 +1,36 @@
+---
+# Dysk docelowy i jego oczekiwany model/rozmiar (zabezpieczenie przed pomyłką).
+storage_disk: /dev/sda
+storage_disk_model_pattern: ""
+storage_disk_min_bytes: 0
+storage_disk_max_bytes: 0
+
+# Szyfrowanie partycji SSD (zob. docs/LUKS.md).
+storage_luks_enabled: false
+
+# Partycje, które wolno sformatować jako LUKS. Rola formatuje tylko partycje
+# bez żadnej sygnatury (blkid nic nie zwraca) ORAZ wymienione tutaj.
+# Podawaj wyłącznie jednorazowo z linii poleceń, np.:
+#   -e '{"storage_luks_format_confirm": ["/dev/sda1"]}'
+storage_luks_format_confirm: []
+
+# Pi 4 nie ma sprzętowego AES. Przed formatowaniem porównaj:
+#   cryptsetup benchmark -c aes-xts-plain64 -s 512
+#   cryptsetup benchmark -c xchacha12,aes-adiantum-plain64 -s 256
+# Adiantum: cipher "xchacha12,aes-adiantum-plain64", key_size 256.
+storage_luks_cipher: aes-xts-plain64
+storage_luks_key_size: 512
+storage_luks_sector_size: 4096
+
+storage_luks_keyfile_dir: /etc/cryptsetup-keys.d
+storage_luks_header_backup_dir: /root/luks-headers
+# Kopie nagłówków pobierane na komputer z Ansible (katalog w .gitignore).
+storage_luks_fetch_headers_to: "{{ playbook_dir }}/luks-headers"
+
+storage_luks_volumes:
+  - name: nas
+    device: /dev/sda1
+    path: /srv/nas
+  - name: docker
+    device: /dev/sda2
+    path: /srv/docker

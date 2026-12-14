@@ -1,0 +1,49 @@
+x-logging: &default-logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  node-exporter:
+    image: quay.io/prometheus/node-exporter:v1.13.1
+    container_name: node-exporter
+    restart: unless-stopped
+    logging: *default-logging
+    command:
+      - '--path.rootfs=/host'
+      - '--web.listen-address=:9100'
+    expose:
+      - "9100"
+    volumes:
+      - '/:/host:ro,rslave'
+    # Partycja rozruchowa (FAT) może zawierać pliki cloud-init z sekretami
+    # (hash hasła, hasło Wi-Fi), czytelne dla wszystkich. Pusty tmpfs je przykrywa.
+    tmpfs:
+      - /host/boot/firmware:size=64k,mode=0555
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    container_name: prometheus
+    restart: unless-stopped
+    logging: *default-logging
+    ports:
+      - '127.0.0.1:9090:9090'
+    volumes:
+      - './prometheus.yml:/etc/prometheus/prometheus.yml:ro'
+      - './prometheus-data:/prometheus'
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    container_name: grafana
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+    ports:
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - './grafana-data:/var/lib/grafana'
+      - ./dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./dashboard.json:/etc/grafana/provisioning/dashboards/json/dashboard.json:ro
+      - ./datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro

@@ -1,0 +1,35 @@
+# Ansible Vault — sekrety i hasła do odszyfrowywania
+# (vault.yml nie jest publikowany nawet zaszyfrowany; wzór: vault.yml.example)
+group_vars/*/vault.yml
+.vault_pass
+.vault_pass.txt
+.vault-password
+*.vault_pass
+
+# Klucze prywatne i certyfikaty
+*.pem
+*.key
+id_rsa
+id_ed25519
+
+# Sekrety i lokalne konfiguracje
+.env
+.env.*
+!.env.example
+secrets.yml
+credentials.yml
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Pliki tymczasowe
+*.retry
+*.log
+*.swp
+*~
+
+# Kopie nagłówków LUKS (przechowuj poza repozytorium)
+luks-headers/
+*.decrypted

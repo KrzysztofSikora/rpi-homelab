@@ -1,0 +1,275 @@
+---
+# Konfiguracja bezpieczeństwa Raspberry Pi
+
+- name: Utwardzenie konfiguracji SSH
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/01-hardening.conf
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PubkeyAuthentication yes
+      AllowUsers pi
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+    backup: true
+  notify: Reload SSH
+
+- name: Usuń stary plik utwardzenia SSH (99-hardening.conf)
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d/99-hardening.conf
+    state: absent
+  notify: Reload SSH
+
+- name: Instalacja narzędzi bezpieczeństwa
+  ansible.builtin.apt:
+    name:
+      - ufw
+      - unattended-upgrades
+      - fail2ban
+    state: present
+    update_cache: true
+
+- name: Zezwolenie na SSH w sieci lokalnej
+  community.general.ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+    src: "{{ security_lan_subnet }}"
+
+- name: Sprawdzenie interfejsu Tailscale
+  ansible.builtin.stat:
+    path: /sys/class/net/tailscale0
+  register: security_tailscale_interface
+
+- name: Odczytaj reguły ufw
+  ansible.builtin.command:
+    cmd: ufw show added
+  register: security_ufw_added_rules
+  changed_when: false
+  check_mode: false
+
+- name: Usuń starą regułę Tailscale otwierającą wszystkie porty
+  community.general.ufw:
+    rule: allow
+    interface: tailscale0
+    direction: in
+    delete: true
+  when: "'ufw allow in on tailscale0' in security_ufw_added_rules.stdout_lines"
+
+- name: Zezwolenie na SSH przez Tailscale
+  community.general.ufw:
+    rule: allow
+    interface: tailscale0
+    direction: in
+    port: "22"
+    proto: tcp
+  when: security_tailscale_interface.stat.exists
+
+- name: Domyślne blokowanie połączeń przychodzących
+  community.general.ufw:
+    direction: incoming
+    policy: deny
+
+- name: Domyślne zezwolenie na połączenia wychodzące
+  community.general.ufw:
+    direction: outgoing
+    policy: allow
+
+- name: Włączenie firewalla
+  community.general.ufw:
+    state: enabled
+
+- name: Włączenie okresowych aktualizacji APT
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Rozszerz automatyczne aktualizacje o Raspberry Pi i Dockera
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/51unattended-upgrades-local
+    content: |
+      Unattended-Upgrade::Origins-Pattern {
+        "origin=Raspberry Pi Foundation,codename=${distro_codename}";
+        "origin=Docker,label=Docker CE";
+      };
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+    owner: root
+    group: root
+    mode: "0644"
+    validate: apt-config -c %s dump
+
+
+- name: Skonfiguruj Fail2ban dla SSH
+  ansible.builtin.copy:
+    dest: /etc/fail2ban/jail.d/sshd.local
+    content: |
+      [sshd]
+      enabled = true
+      backend = systemd
+      port = 22
+      maxretry = 5
+      findtime = 10m
+      bantime = 1h
+      ignoreip = {{ (['127.0.0.1/8', security_lan_subnet] + security_fail2ban_ignoreip_extra) | join(' ') }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Fail2ban
+
+- name: Włącz i uruchom Fail2ban
+  ansible.builtin.systemd_service:
+    name: fail2ban
+    enabled: true
+    state: started
+
+- name: Pomiń wymuszenie hasła sudo, gdy w vaulcie nie ma hasła pi
+  ansible.builtin.debug:
+    msg: >-
+      Brak vault_pi_sudo_password w vaulcie: sudo bez hasła zostaje bez zmian.
+      Dodaj hasło użytkownika pi do vaulta, aby to włączyć (zob. README.md).
+  when: vault_pi_sudo_password is not defined
+
+- name: Wymagaj hasła do sudo dla pi
+  when: vault_pi_sudo_password is defined
+  block:
+    - name: Odczytaj hash hasła użytkownika pi
+      ansible.builtin.getent:
+        database: shadow
+        key: pi
+      no_log: true
+
+    - name: Sprawdź, czy hasło pi z vaulta jest poprawne
+      ansible.builtin.command:
+        argv:
+          - perl
+          - -e
+          - 'exit(crypt($ENV{P}, $ENV{H}) eq $ENV{H} ? 0 : 1)'
+      environment:
+        P: "{{ vault_pi_sudo_password }}"
+        H: "{{ ansible_facts.getent_shadow['pi'][0] }}"
+      register: security_pi_password_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Przerwij, jeśli hasło pi z vaulta jest niepoprawne
+      ansible.builtin.assert:
+        that: security_pi_password_check.rc == 0
+        fail_msg: >-
+          vault_pi_sudo_password nie pasuje do hasła użytkownika pi na Pi.
+          Sudo bez hasła NIE zostało wyłączone, żeby nie stracić dostępu do roota.
+
+    - name: Odczytaj członków grupy sudo
+      ansible.builtin.getent:
+        database: group
+        key: sudo
+
+    - name: Przerwij, jeśli pi nie jest w grupie sudo
+      ansible.builtin.assert:
+        that: "'pi' in ansible_facts.getent_group['sudo'][2].split(',')"
+        fail_msg: "Użytkownik pi nie jest w grupie sudo: po usunięciu NOPASSWD straciłby dostęp do roota."
+
+    - name: Usuń sudo bez hasła dla pi
+      ansible.builtin.file:
+        path: /etc/sudoers.d/010_pi-nopasswd
+        state: absent
+
+    - name: Sprawdź, czy pi nie ma innych reguł NOPASSWD
+      ansible.builtin.command:
+        cmd: sudo -l -U pi
+      register: security_pi_sudo_rules
+      changed_when: false
+      check_mode: false
+
+    - name: Ostrzeż o pozostałych regułach NOPASSWD
+      ansible.builtin.fail:
+        msg: >-
+          pi nadal ma reguły NOPASSWD z innego pliku w /etc/sudoers.d
+          (np. 90-cloud-init-users). Usuń je ręcznie po sprawdzeniu:
+          {{ security_pi_sudo_rules.stdout_lines | select('search', 'NOPASSWD') | list }}
+      # W --check plik 010_pi-nopasswd nie jest naprawdę usuwany.
+      when:
+        - not ansible_check_mode
+        - "'NOPASSWD' in security_pi_sudo_rules.stdout"
+
+- name: Wyłącz cloud-init i usuń sekrety z /boot/firmware
+  when: security_disable_cloud_init
+  block:
+    # Cloud-init przy pierwszym starcie zapisał sieć (Wi-Fi) w netplanie.
+    # Bez tej konfiguracji poza cloud-init Pi straciłoby sieć po restarcie.
+    - name: Znajdź konfigurację wlan0 w netplanie
+      ansible.builtin.command:
+        argv: [grep, -rl, wlan0, /etc/netplan]
+      register: security_netplan_wifi
+      changed_when: false
+      check_mode: false
+      failed_when: security_netplan_wifi.rc > 1
+
+    - name: Przerwij, jeśli sieć Wi-Fi jest skonfigurowana tylko przez cloud-init
+      ansible.builtin.assert:
+        that: security_netplan_wifi.stdout_lines | reject('search', 'cloud-init') | list | length > 0
+        fail_msg: >-
+          Nie znaleziono konfiguracji wlan0 w /etc/netplan poza plikami cloud-init.
+          Wyłączenie cloud-init mogłoby odciąć Pi od sieci. Nic nie zmieniono.
+        quiet: true
+
+    - name: Wyłącz cloud-init przy kolejnych startach
+      ansible.builtin.copy:
+        dest: /etc/cloud/cloud-init.disabled
+        content: "Wyłączone przez Ansible (rola security). Pliki seed: {{ security_cloud_init_backup_dir }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Utwórz katalog kopii plików cloud-init
+      ansible.builtin.file:
+        path: "{{ security_cloud_init_backup_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Sprawdź pliki cloud-init w /boot/firmware
+      ansible.builtin.stat:
+        path: "/boot/firmware/{{ item }}"
+      loop: "{{ security_cloud_init_seed_files }}"
+      register: security_cloud_init_seed
+
+    # install zamiast copy: działa w --check (creates) i nie wypisuje treści pliku.
+    - name: Skopiuj pliki cloud-init do /root
+      ansible.builtin.command:
+        argv:
+          - install
+          - -D
+          - -m
+          - "0600"
+          - -o
+          - root
+          - -g
+          - root
+          - "/boot/firmware/{{ item.item }}"
+          - "{{ security_cloud_init_backup_dir }}/{{ item.item }}"
+        creates: "{{ security_cloud_init_backup_dir }}/{{ item.item }}"
+      loop: "{{ security_cloud_init_seed.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stat.exists
+
+    - name: Usuń pliki z sekretami z /boot/firmware
+      ansible.builtin.file:
+        path: "/boot/firmware/{{ item.item }}"
+        state: absent
+      loop: "{{ security_cloud_init_seed.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stat.exists

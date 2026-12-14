@@ -1,0 +1,221 @@
+---
+# Partycje zaszyfrowane LUKS2, odblokowywane przy starcie plikiem klucza
+# z karty microSD. Projekt, ograniczenia i migracja: docs/LUKS.md.
+
+- name: Sprawdź, czy w vaulcie jest hasło awaryjne LUKS
+  ansible.builtin.assert:
+    that:
+      - vault_luks_recovery_passphrase is defined
+      - vault_luks_recovery_passphrase | length >= 20
+    fail_msg: "Dodaj do vaulta vault_luks_recovery_passphrase (co najmniej 20 znaków)."
+
+- name: Zainstaluj cryptsetup
+  ansible.builtin.apt:
+    name:
+      - cryptsetup
+      - systemd-cryptsetup
+    state: present
+
+- name: Utwórz katalog plików klucza
+  ansible.builtin.file:
+    path: "{{ storage_luks_keyfile_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Wygeneruj pliki klucza (tylko jeśli nie istnieją)
+  ansible.builtin.shell:
+    cmd: "umask 077 && head -c 64 /dev/urandom > {{ storage_luks_keyfile_dir }}/{{ item.name }}.key"
+    creates: "{{ storage_luks_keyfile_dir }}/{{ item.name }}.key"
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Ustaw uprawnienia plików klucza
+  ansible.builtin.file:
+    path: "{{ storage_luks_keyfile_dir }}/{{ item.name }}.key"
+    owner: root
+    group: root
+    mode: "0400"
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Odczytaj sygnatury partycji
+  ansible.builtin.command:
+    cmd: "blkid -p -o value -s TYPE {{ item.device }}"
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.device }}"
+  register: storage_luks_signatures
+  changed_when: false
+  check_mode: false
+  # 2 = brak sygnatury (pusta partycja)
+  failed_when: storage_luks_signatures.rc not in [0, 2]
+
+# Ochrona przed formatowaniem: partycja z innym systemem plików nigdy nie
+# jest formatowana przez Ansible. Migracja danych odbywa się ręcznie (docs/LUKS.md).
+- name: Przerwij, jeśli partycja zawiera niezaszyfrowany system plików
+  ansible.builtin.assert:
+    that: item.stdout in ['', 'crypto_LUKS']
+    quiet: true
+    fail_msg: >-
+      {{ item.item.device }} zawiera '{{ item.stdout }}'. Ansible nie sformatuje
+      partycji z danymi. Wykonaj migrację według docs/LUKS.md.
+  loop: "{{ storage_luks_signatures.results }}"
+  loop_control:
+    label: "{{ item.item.device }}"
+
+- name: Przerwij, jeśli pustej partycji nie potwierdzono do formatowania
+  ansible.builtin.assert:
+    that: item.item.device in storage_luks_format_confirm
+    quiet: true
+    fail_msg: >-
+      {{ item.item.device }} jest pusta. Aby ją zaszyfrować, uruchom jednorazowo z
+      -e '{"storage_luks_format_confirm": ["{{ item.item.device }}"]}'
+  loop: "{{ storage_luks_signatures.results }}"
+  loop_control:
+    label: "{{ item.item.device }}"
+  when: item.stdout == ''
+
+- name: Utwórz kontener LUKS2 na pustej, potwierdzonej partycji
+  community.crypto.luks_device:
+    device: "{{ item.item.device }}"
+    state: present
+    type: luks2
+    keyfile: "{{ storage_luks_keyfile_dir }}/{{ item.item.name }}.key"
+    cipher: "{{ storage_luks_cipher }}"
+    keysize: "{{ storage_luks_key_size }}"
+    sector_size: "{{ storage_luks_sector_size }}"
+    label: "{{ item.item.name }}_crypt"
+  loop: "{{ storage_luks_signatures.results }}"
+  loop_control:
+    label: "{{ item.item.device }}"
+  when:
+    - item.stdout == ''
+    - item.item.device in storage_luks_format_confirm
+
+# Gdy plik klucza zginął (np. nowa karta SD), nowy plik jest dodawany
+# za pomocą hasła awaryjnego. Gdy plik działa, nic się nie zmienia.
+- name: Upewnij się, że plik klucza otwiera kontener
+  community.crypto.luks_device:
+    device: "{{ item.item.device }}"
+    state: present
+    passphrase: "{{ vault_luks_recovery_passphrase }}"
+    new_keyfile: "{{ storage_luks_keyfile_dir }}/{{ item.item.name }}.key"
+  loop: "{{ storage_luks_signatures.results }}"
+  loop_control:
+    label: "{{ item.item.device }}"
+  # Tylko istniejące kontenery LUKS albo właśnie utworzone (potwierdzone);
+  # przy innej partycji state: present sformatowałby ją.
+  when: item.stdout == 'crypto_LUKS' or item.item.device in storage_luks_format_confirm
+  no_log: true
+
+- name: Upewnij się, że hasło awaryjne otwiera kontener
+  community.crypto.luks_device:
+    device: "{{ item.item.device }}"
+    state: present
+    keyfile: "{{ storage_luks_keyfile_dir }}/{{ item.item.name }}.key"
+    new_passphrase: "{{ vault_luks_recovery_passphrase }}"
+  loop: "{{ storage_luks_signatures.results }}"
+  loop_control:
+    label: "{{ item.item.device }}"
+  # Tylko istniejące kontenery LUKS albo właśnie utworzone (potwierdzone);
+  # przy innej partycji state: present sformatowałby ją.
+  when: item.stdout == 'crypto_LUKS' or item.item.device in storage_luks_format_confirm
+  no_log: true
+
+- name: Odczytaj UUID kontenerów LUKS
+  ansible.builtin.command:
+    cmd: "cryptsetup luksUUID {{ item.device }}"
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.device }}"
+  register: storage_luks_uuids
+  changed_when: false
+  check_mode: false
+
+- name: Skonfiguruj /etc/crypttab
+  community.general.crypttab:
+    name: "{{ item.item.name }}_crypt"
+    backing_device: "UUID={{ item.stdout }}"
+    password: "{{ storage_luks_keyfile_dir }}/{{ item.item.name }}.key"
+    opts: luks,discard,headless=true,nofail,x-systemd.device-timeout=30s
+    state: present
+  loop: "{{ storage_luks_uuids.results }}"
+  loop_control:
+    label: "{{ item.item.name }}_crypt"
+  register: storage_luks_crypttab
+
+# Nie handler: przeładowanie musi nastąpić przed startem usługi w tej samej roli.
+- name: Przeładuj systemd po zmianie crypttab  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: storage_luks_crypttab.changed
+
+- name: Odblokuj kontenery LUKS przez systemd
+  ansible.builtin.systemd_service:
+    name: "systemd-cryptsetup@{{ item.name }}_crypt.service"
+    state: started
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.name }}_crypt"
+
+# force: false: istniejący system plików nigdy nie jest nadpisywany.
+- name: Utwórz ext4 w kontenerach LUKS (tylko jeśli go nie ma)
+  community.general.filesystem:
+    fstype: ext4
+    dev: "/dev/mapper/{{ item.name }}_crypt"
+    force: false
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.name }}_crypt"
+
+# Bez mode: po zamontowaniu uprawnienia ustala główny katalog systemu plików
+# (np. 2770 z roli samba), a tryb tutaj powodowałby zmianę przy każdym uruchomieniu.
+- name: Utwórz katalogi montowania  # noqa: risky-file-permissions
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Zamontuj zaszyfrowane partycje
+  ansible.posix.mount:
+    path: "{{ item.path }}"
+    src: "/dev/mapper/{{ item.name }}_crypt"
+    fstype: ext4
+    opts: defaults,nofail,x-systemd.device-timeout=30s
+    state: mounted
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Utwórz katalog kopii nagłówków LUKS
+  ansible.builtin.file:
+    path: "{{ storage_luks_header_backup_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Wykonaj kopię nagłówków LUKS (tylko jeśli jej nie ma)
+  ansible.builtin.command:
+    cmd: >-
+      cryptsetup luksHeaderBackup {{ item.device }}
+      --header-backup-file {{ storage_luks_header_backup_dir }}/{{ item.name }}.img
+    creates: "{{ storage_luks_header_backup_dir }}/{{ item.name }}.img"
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.device }}"
+
+- name: Pobierz kopie nagłówków na komputer z Ansible
+  ansible.builtin.fetch:
+    src: "{{ storage_luks_header_backup_dir }}/{{ item.name }}.img"
+    dest: "{{ storage_luks_fetch_headers_to }}/{{ inventory_hostname }}-{{ item.name }}.img"
+    flat: true
+  loop: "{{ storage_luks_volumes }}"
+  loop_control:
+    label: "{{ item.name }}"

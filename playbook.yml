@@ -1,0 +1,41 @@
+---
+- name: Przygotowanie Raspberry Pi
+  hosts: raspberry
+  become: true
+
+  pre_tasks:
+    - name: Aktualizacja listy pakietów
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Instalacja narzędzi
+      ansible.builtin.apt:
+        name:
+          - curl
+          - git
+          - htop
+          - vim
+          - ca-certificates
+          - python3
+        state: present
+
+    - name: Ustawienie strefy czasowej
+      community.general.timezone:
+        name: "{{ timezone | default('Europe/Warsaw') }}"
+
+  roles:
+    - role: security
+      tags: security
+    - role: storage
+      tags: storage
+    - role: docker
+      tags: docker
+    - role: web
+      tags: web
+    - role: samba
+      tags: samba
+    - role: backup
+      tags: backup
+    - role: monitoring
+      tags: monitoring

@@ -1,0 +1,10 @@
+---
+collections:
+  - name: community.general
+    version: ">=8.3.0,<12.0.0"
+  - name: ansible.posix
+    version: ">=1.5.4,<3.0.0"
+  - name: community.crypto
+    version: ">=2.17.0,<4.0.0"
+  - name: community.docker
+    version: ">=4.0.0,<6.0.0"

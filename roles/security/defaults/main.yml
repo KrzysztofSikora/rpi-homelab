@@ -1,0 +1,13 @@
+---
+# Podsieć LAN, z której dozwolone jest SSH.
+security_lan_subnet: "{{ lan_subnet }}"
+security_fail2ban_ignoreip_extra: []
+
+# Wyłączenie cloud-init po pierwszej konfiguracji i przeniesienie plików
+# z sekretami (hash hasła, hasło Wi-Fi) z /boot/firmware do /root.
+# Domyślnie wyłączone: przed włączeniem zapewnij awaryjny dostęp do sieci.
+security_disable_cloud_init: false
+security_cloud_init_backup_dir: /root/cloud-init-backup
+security_cloud_init_seed_files:
+  - user-data
+  - network-config

@@ -1,0 +1,127 @@
+---
+- name: Pomiń kopię zapasową, gdy nie ustawiono repozytorium
+  ansible.builtin.debug:
+    msg: >-
+      backup_restic_repository jest pusty: kopia zapasowa NAS nie jest skonfigurowana.
+      Ustaw repozytorium w group_vars/raspberry/vars.yml (zob. README.md).
+  when: backup_restic_repository | length == 0
+
+- name: Skonfiguruj kopię zapasową restic
+  when: backup_restic_repository | length > 0
+  block:
+    - name: Sprawdź, czy w vaulcie jest hasło repozytorium
+      ansible.builtin.assert:
+        that:
+          - vault_restic_password is defined
+          - vault_restic_password | length >= 20
+        fail_msg: "Dodaj do vaulta vault_restic_password (co najmniej 20 znaków)."
+
+    - name: Zainstaluj restic
+      ansible.builtin.apt:
+        name: restic
+        state: present
+
+    - name: Utwórz katalog konfiguracji restic
+      ansible.builtin.file:
+        path: /etc/restic
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Zapisz hasło repozytorium
+      ansible.builtin.copy:
+        content: "{{ vault_restic_password }}"
+        dest: /etc/restic/password
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Zapisz zmienne środowiskowe restic
+      ansible.builtin.copy:
+        content: |
+          RESTIC_REPOSITORY={{ backup_restic_repository }}
+          RESTIC_PASSWORD_FILE=/etc/restic/password
+          {% for key, value in backup_restic_env.items() %}
+          {{ key }}={{ value }}
+          {% endfor %}
+        dest: /etc/restic/restic.env
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Zapisz listę wykluczeń
+      ansible.builtin.copy:
+        content: |
+          {% for pattern in backup_excludes %}
+          {{ pattern }}
+          {% endfor %}
+        dest: /etc/restic/excludes
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Sprawdź, czy repozytorium istnieje
+      ansible.builtin.command:
+        cmd: restic cat config
+      environment: "{{ backup_restic_env | combine({'RESTIC_REPOSITORY': backup_restic_repository, 'RESTIC_PASSWORD_FILE': '/etc/restic/password'}) }}"
+      register: backup_restic_repo_check
+      changed_when: false
+      check_mode: false
+      # 0 = istnieje, 10 = nie istnieje; inne kody (sieć, złe hasło) przerywają
+      failed_when: backup_restic_repo_check.rc not in [0, 10]
+      no_log: true
+
+    - name: Zainicjuj repozytorium
+      ansible.builtin.command:
+        cmd: restic init
+      environment: "{{ backup_restic_env | combine({'RESTIC_REPOSITORY': backup_restic_repository, 'RESTIC_PASSWORD_FILE': '/etc/restic/password'}) }}"
+      when: backup_restic_repo_check.rc == 10
+      changed_when: true
+      no_log: true
+
+    - name: Zainstaluj usługi systemd kopii
+      ansible.builtin.template:
+        src: "{{ item }}.service.j2"
+        dest: "/etc/systemd/system/{{ item }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - restic-backup
+        - restic-check
+      register: backup_restic_units
+
+    - name: Zainstaluj timery systemd kopii
+      ansible.builtin.template:
+        src: restic.timer.j2
+        dest: "/etc/systemd/system/{{ item.name }}.timer"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - name: restic-backup
+          description: Codzienna kopia zapasowa restic
+          on_calendar: "{{ backup_on_calendar }}"
+        - name: restic-check
+          description: Cotygodniowe sprawdzenie repozytorium restic
+          on_calendar: "{{ backup_check_on_calendar }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: backup_restic_timers
+
+    - name: Przeładuj systemd po zmianie jednostek kopii
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: backup_restic_units.changed or backup_restic_timers.changed
+
+    - name: Włącz timery kopii
+      ansible.builtin.systemd_service:
+        name: "{{ item }}.timer"
+        enabled: true
+        state: started
+      loop:
+        - restic-backup
+        - restic-check

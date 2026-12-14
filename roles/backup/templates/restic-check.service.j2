@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Sprawdzenie spójności repozytorium restic
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/restic/restic.env
+CacheDirectory=restic
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/restic check --read-data-subset={{ backup_check_read_data_subset }}

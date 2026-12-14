@@ -1,0 +1,33 @@
+name: lint
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ansible:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Ansible and ansible-lint
+        run: pip install ansible-core ansible-lint yamllint
+
+      - name: Install collections
+        run: ansible-galaxy collection install -r requirements.yml
+
+      - name: Syntax check
+        run: ansible-playbook playbook.yml --syntax-check
+
+      - name: ansible-lint
+        run: ansible-lint
+
+      - name: Validate Docker Compose file
+        run: GRAFANA_ADMIN_PASSWORD=ci docker compose -f roles/monitoring/files/compose.yml config --quiet

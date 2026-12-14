@@ -1,0 +1,112 @@
+---
+- name: Sprawdź montowanie SSD dla Dockera
+  ansible.builtin.command:
+    cmd: mountpoint -q /srv/docker
+  changed_when: false
+  check_mode: false
+
+- name: Utwórz katalog monitoringu
+  ansible.builtin.file:
+    path: /srv/docker/apps/monitoring
+    state: directory
+    mode: "0755"
+
+- name: Skopiuj Docker Compose
+  ansible.builtin.copy:
+    src: compose.yml
+    dest: /srv/docker/apps/monitoring/compose.yml
+    mode: "0644"
+
+- name: Skopiuj konfigurację Prometheusa
+  ansible.builtin.copy:
+    src: prometheus.yml
+    dest: /srv/docker/apps/monitoring/prometheus.yml
+    mode: "0644"
+
+- name: Utwórz katalog danych Prometheusa
+  ansible.builtin.file:
+    path: /srv/docker/apps/monitoring/prometheus-data
+    state: directory
+    owner: "65534"
+    group: "65534"
+    mode: "0750"
+
+- name: Utwórz katalog danych Grafany
+  ansible.builtin.file:
+    path: /srv/docker/apps/monitoring/grafana-data
+    state: directory
+    owner: "472"
+    group: "0"
+    mode: "0750"
+
+- name: Skopiuj konfigurację dashboardów Grafany
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/srv/docker/apps/monitoring/{{ item }}"
+    mode: "0644"
+  loop:
+    - dashboards.yml
+    - dashboard.json
+    - datasources.yaml
+  notify: Restart Grafana
+
+- name: Przekaż hasło Grafany z Ansible Vault
+  ansible.builtin.copy:
+    content: |
+      GRAFANA_ADMIN_PASSWORD='{{ vault_grafana_admin_password | replace("'", "\\'") }}'
+    dest: /srv/docker/apps/monitoring/.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Uruchom monitoring przez Docker Compose
+  community.docker.docker_compose_v2:
+    project_src: /srv/docker/apps/monitoring
+    state: present
+    pull: missing
+
+- name: Poczekaj na gotowość API Grafany
+  ansible.builtin.uri:
+    url: http://127.0.0.1:3000/api/health
+    method: GET
+    status_code: 200
+    timeout: 5
+  register: monitoring_grafana_health
+  until: monitoring_grafana_health.status == 200
+  retries: 12
+  delay: 5
+  changed_when: false
+  check_mode: false
+
+- name: Sprawdź hasło administratora Grafany
+  ansible.builtin.uri:
+    url: http://127.0.0.1:3000/api/user
+    method: GET
+    url_username: admin
+    url_password: "{{ vault_grafana_admin_password }}"
+    force_basic_auth: true
+    status_code: [200, 401]
+    timeout: 10
+  register: monitoring_grafana_auth_check
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Ustaw hasło administratora Grafany
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -i
+      - grafana
+      - grafana
+      - cli
+      - admin
+      - reset-admin-password
+      - --password-from-stdin
+    stdin: "{{ vault_grafana_admin_password }}"
+    stdin_add_newline: true
+  when: monitoring_grafana_auth_check.status == 401
+  changed_when: true
+  no_log: true

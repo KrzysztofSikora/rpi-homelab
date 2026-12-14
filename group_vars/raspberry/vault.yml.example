@@ -1,0 +1,21 @@
+---
+# Wzór sekretów. Skopiuj do vault.yml, uzupełnij i zaszyfruj:
+#   cp group_vars/raspberry/vault.yml.example group_vars/raspberry/vault.yml
+#   ansible-vault encrypt group_vars/raspberry/vault.yml
+# vault.yml jest w .gitignore: nawet zaszyfrowany nie trafia do repozytorium.
+
+# Hasło użytkownika pi na urządzeniu (sudo). Rola security sprawdza je przed
+# usunięciem NOPASSWD, więc błędne hasło nie odetnie dostępu do roota.
+vault_pi_sudo_password: ""
+
+# Hasło udziału Samba dla nasuser.
+vault_nasuser_password: ""
+
+# Hasło administratora Grafany.
+vault_grafana_admin_password: ""
+
+# Hasło awaryjne LUKS (drugi slot), min. 20 znaków: openssl rand -base64 32
+vault_luks_recovery_passphrase: ""
+
+# Hasło repozytorium restic, min. 20 znaków (gdy włączona jest kopia zapasowa).
+vault_restic_password: ""

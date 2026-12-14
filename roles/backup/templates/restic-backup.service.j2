@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Kopia zapasowa restic
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor={{ backup_requires_mounts | join(' ') }}
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/restic/restic.env
+CacheDirectory=restic
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/restic backup --one-file-system --exclude-file=/etc/restic/excludes --tag systemd {{ backup_paths | join(' ') }}
+ExecStartPost=/usr/bin/restic forget --prune --tag systemd --keep-daily {{ backup_keep_daily }} --keep-weekly {{ backup_keep_weekly }} --keep-monthly {{ backup_keep_monthly }}

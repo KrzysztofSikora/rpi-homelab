@@ -1,0 +1,7 @@
+---
+# handlers file for roles/monitoring
+- name: Restart Grafana
+  community.docker.docker_container:
+    name: grafana
+    state: started
+    restart: true

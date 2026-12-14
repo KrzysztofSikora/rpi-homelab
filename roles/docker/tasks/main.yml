@@ -1,0 +1,115 @@
+---
+- name: Sprawdź montowanie SSD
+  ansible.builtin.command:
+    cmd: mountpoint -q /srv/docker
+  changed_when: false
+  check_mode: false
+
+- name: Zainstaluj wymagane pakiety
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - python3-debian
+    state: present
+
+- name: Utwórz katalog kluczy APT
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Pobierz klucz GPG Dockera
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/debian/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+
+- name: Odczytaj fingerprint klucza GPG Dockera
+  ansible.builtin.command:
+    cmd: gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc
+  register: docker_gpg_key
+  changed_when: false
+  check_mode: false
+
+- name: Zweryfikuj fingerprint klucza GPG Dockera
+  ansible.builtin.assert:
+    that:
+      - "'9DC858229FC7DD38854AE2D88D81803C0EBFCD88' in docker_gpg_key.stdout"
+    fail_msg: "Nieprawidłowy klucz GPG Dockera! Instalacja przerwana."
+    success_msg: "Fingerprint klucza GPG Dockera jest prawidłowy."
+
+- name: Dodaj oficjalne repozytorium Dockera
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: https://download.docker.com/linux/debian
+    suites: trixie
+    components: [stable]
+    architectures: [arm64]
+    signed_by: /etc/apt/keyrings/docker.asc
+    state: present
+
+- name: Zainstaluj Docker Engine i Compose
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+
+- name: Utwórz katalog danych Dockera
+  ansible.builtin.file:
+    path: /srv/docker/data
+    state: directory
+    # Docker przy starcie ustawia data-root na 0710; inna wartość powoduje
+    # zmianę przy każdym uruchomieniu playbooka.
+    mode: "0710"
+
+- name: Skonfiguruj katalog danych Dockera
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: |
+      {
+        "data-root": "/srv/docker/data",
+        "log-driver": "local",
+        "log-opts": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
+    mode: "0644"
+    validate: dockerd --validate --config-file=%s
+  notify: Restart Docker
+
+- name: Utwórz katalog drop-in dla docker
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    mode: "0755"
+
+- name: Uruchamiaj Dockera tylko z zamontowanym SSD
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/docker.service.d/10-require-ssd.conf
+    content: |
+      [Unit]
+      RequiresMountsFor=/srv/docker
+    owner: root
+    group: root
+    mode: "0644"
+  register: docker_ssd_dropin
+
+# Nie handler: przeładowanie musi nastąpić przed startem usługi w tej samej roli.
+- name: Przeładuj konfigurację systemd po zmianie drop-in docker  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: docker_ssd_dropin.changed
+
+- name: Uruchom Docker przy starcie systemu
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started

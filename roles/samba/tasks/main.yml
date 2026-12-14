@@ -1,0 +1,195 @@
+---
+- name: Sprawdź montowanie SSD dla NAS
+  ansible.builtin.command:
+    cmd: mountpoint -q /srv/nas
+  changed_when: false
+  check_mode: false
+
+- name: Zainstaluj Sambę
+  ansible.builtin.apt:
+    name:
+      - samba
+      - smbclient
+    state: present
+    update_cache: true
+
+- name: Utwórz grupę NAS
+  ansible.builtin.group:
+    name: nas
+    state: present
+
+- name: Utwórz dedykowanego użytkownika NAS
+  ansible.builtin.user:
+    name: nasuser
+    group: nas
+    shell: /usr/sbin/nologin
+    create_home: false
+    password_lock: true
+    state: present
+
+- name: Dodaj użytkownika pi do grupy NAS
+  ansible.builtin.user:
+    name: pi
+    groups: nas
+    append: true
+
+- name: Ustaw grupę i uprawnienia katalogu NAS
+  ansible.builtin.file:
+    path: /srv/nas
+    owner: root
+    group: nas
+    mode: "2770"
+    state: directory
+
+- name: Wyłącz domyślne udziały Samba
+  community.general.ini_file:
+    path: /etc/samba/smb.conf
+    section: "{{ item }}"
+    option: available
+    value: "no"
+    no_extra_spaces: false
+    mode: "0644"
+  loop:
+    - homes
+    - printers
+    - print$
+  notify: Restart Samba
+
+- name: Wymuś szyfrowanie Samby
+  community.general.ini_file:
+    path: /etc/samba/smb.conf
+    section: global
+    option: smb encrypt
+    value: desired
+    mode: "0644"
+  notify: Restart Samba
+
+- name: Wyłącz NetBIOS w Sambie
+  community.general.ini_file:
+    path: /etc/samba/smb.conf
+    section: global
+    option: disable netbios
+    value: "yes"
+    mode: "0644"
+  notify: Restart Samba
+
+- name: Wymuś SMB3
+  community.general.ini_file:
+    path: /etc/samba/smb.conf
+    section: global
+    option: server min protocol
+    value: SMB3
+    mode: "0644"
+  notify: Restart Samba
+
+- name: Skonfiguruj udział Samba
+  ansible.builtin.blockinfile:
+    path: /etc/samba/smb.conf
+    marker: "# {mark} ANSIBLE MANAGED NAS"
+    block: |
+      [NAS]
+         path = /srv/nas
+         browseable = yes
+         read only = no
+         guest ok = no
+         valid users = nasuser
+         force group = nas
+         create mask = 0660
+         directory mask = 2770
+    validate: "testparm -s %s"
+  notify: Restart Samba
+
+- name: Utwórz katalog drop-in dla smbd
+  ansible.builtin.file:
+    path: /etc/systemd/system/smbd.service.d
+    state: directory
+    mode: "0755"
+
+- name: Uruchamiaj Sambę tylko z zamontowanym SSD
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/smbd.service.d/10-require-ssd.conf
+    content: |
+      [Unit]
+      RequiresMountsFor=/srv/nas
+    owner: root
+    group: root
+    mode: "0644"
+  register: samba_smbd_ssd_dropin
+
+# Nie handler: przeładowanie musi nastąpić przed startem usługi w tej samej roli.
+- name: Przeładuj konfigurację systemd po zmianie drop-in smbd  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: samba_smbd_ssd_dropin.changed
+
+- name: Uruchom Sambę
+  ansible.builtin.systemd_service:
+    name: smbd
+    enabled: true
+    state: started
+
+- name: Wyłącz usługę NetBIOS nmbd
+  ansible.builtin.systemd_service:
+    name: nmbd
+    enabled: false
+    state: stopped
+
+- name: Zezwól na Sambę wyłącznie z LAN
+  community.general.ufw:
+    rule: allow
+    from_ip: "{{ samba_lan_subnet }}"
+    port: "445"
+    proto: tcp
+
+- name: Sprawdź, czy konto pi istnieje w bazie Samba
+  ansible.builtin.command:
+    cmd: pdbedit -L -u pi
+  register: samba_pi_check
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Usuń konto pi z bazy Samba
+  ansible.builtin.command:
+    cmd: pdbedit -x -u pi
+  when: samba_pi_check.rc == 0
+  changed_when: true
+
+- name: Sprawdź konto Samba nasuser
+  ansible.builtin.command:
+    cmd: pdbedit -L -u nasuser
+  register: samba_nasuser_samba_check
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Utwórz konto Samba nasuser
+  ansible.builtin.command:
+    cmd: smbpasswd -s -a nasuser
+    stdin: "{{ vault_nasuser_password }}\n{{ vault_nasuser_password }}\n"
+  when: samba_nasuser_samba_check.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Sprawdź hasło Samba nasuser
+  ansible.builtin.command:
+    argv:
+      - smbclient
+      - //127.0.0.1/NAS
+      - --user=nasuser
+      - --command=quit
+  environment:
+    PASSWD: "{{ vault_nasuser_password }}"
+  register: samba_nasuser_password_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Ustaw hasło Samba nasuser z vaulta
+  ansible.builtin.command:
+    cmd: smbpasswd -s nasuser
+    stdin: "{{ vault_nasuser_password }}\n{{ vault_nasuser_password }}\n"
+  changed_when: true
+  when: "'NT_STATUS_LOGON_FAILURE' in (samba_nasuser_password_check.stdout + samba_nasuser_password_check.stderr)"
+  no_log: true
